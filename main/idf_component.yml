@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.4"
+  espp/usb_host: "==1.6.1"
+  espp/xbox_host: "==1.6.1"
