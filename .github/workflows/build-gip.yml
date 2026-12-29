@@ -14,21 +14,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify checked-out source
+      - name: Fetch and verify source with compatible Git object format
         id: source
         env:
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            object_format=sha256
+          elif [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            object_format=sha1
+          else
+            echo "Invalid expected commit identifier" >&2
+            exit 1
+          fi
+          [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          git check-ref-format "refs/heads/$SOURCE_BRANCH"
+          git init --object-format="$object_format" .
+          git remote add origin "https://github.com/$SOURCE_REPO.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "+refs/heads/$SOURCE_BRANCH:refs/remotes/origin/source"
+          git checkout --detach refs/remotes/origin/source
           actual="$(git rev-parse HEAD)"
-          printf 'Expected: %s\nActual: %s\n' "$EXPECTED_SHA" "$actual"
+          printf 'Object format: %s\nExpected: %s\nActual: %s\n' "$object_format" "$EXPECTED_SHA" "$actual"
           test "$actual" = "$EXPECTED_SHA"
           echo "sha=$actual" >> "$GITHUB_OUTPUT"
       - name: Compile and verify ESP32-S3 image
