@@ -1,0 +1,70 @@
+name: Build GIP diagnostic firmware
+on:
+  push:
+    branches: ['feature/**', develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch and verify source with compatible Git object format
+        id: source
+        env:
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            object_format=sha256
+          elif [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            object_format=sha1
+          else
+            echo "Invalid expected commit identifier" >&2
+            exit 1
+          fi
+          [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          git check-ref-format "refs/heads/$SOURCE_BRANCH"
+          git init --object-format="$object_format" .
+          git remote add origin "https://github.com/$SOURCE_REPO.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "+refs/heads/$SOURCE_BRANCH:refs/remotes/origin/source"
+          git checkout --detach refs/remotes/origin/source
+          actual="$(git rev-parse HEAD)"
+          printf 'Object format: %s\nExpected: %s\nActual: %s\n' "$object_format" "$EXPECTED_SHA" "$actual"
+          test "$actual" = "$EXPECTED_SHA"
+          echo "sha=$actual" >> "$GITHUB_OUTPUT"
+      - name: Compile and verify ESP32-S3 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          image=espressif/idf:v5.5.2
+          docker pull "$image"
+          docker inspect --format '{{index .RepoDigests 0}}' "$image" > dist/SDK_IMAGE.txt
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project "$image" bash -c '
+            set -euo pipefail
+            idf.py --version
+            idf.py set-target esp32s3
+            idf.py build
+            idf.py merge-bin -o /project/dist/firmware.bin
+            python tests/check_image.py
+            cp sdkconfig dependencies.lock build/flasher_args.json dist/
+          ' 2>&1 | tee dist/build.log
+          git rev-parse HEAD > dist/COMMIT.txt
+          (cd dist && sha256sum firmware.bin sdkconfig dependencies.lock flasher_args.json SDK_IMAGE.txt COMMIT.txt build.log > SHA256SUMS)
+          ls -lh dist
+      - name: Upload verified firmware and evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: gip-diagnostic-${{ steps.source.outputs.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
